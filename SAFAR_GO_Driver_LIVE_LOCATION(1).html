@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAFAR GO Driver - Live Location</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:#eef2f7;margin:0;padding:16px;color:#172033}
+.container{max-width:520px;margin:20px auto;background:#fff;padding:20px;border-radius:18px;box-shadow:0 4px 18px #0001}
+header{text-align:center;background:#087d55;color:white;padding:17px;border-radius:13px}
+h1{margin:0;font-size:27px}.sub{margin:8px 0 0}
+#message{padding:12px;background:#f2f4f7;border-radius:10px;margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+label{display:block;margin:12px 0 6px;font-weight:bold}
+input{width:100%;padding:13px;border:1px solid #cbd5e1;border-radius:9px;font-size:16px}
+.password-wrap{position:relative}.password-wrap input{padding-right:54px}
+.eye-btn{position:absolute;right:5px;top:5px;width:42px;height:42px;margin:0;padding:0;background:transparent;color:#475467;font-size:21px;border-radius:7px}
+button{border:0;border-radius:9px;padding:12px 15px;margin:10px 6px 0 0;font-size:15px;font-weight:bold;background:#087d55;color:white;cursor:pointer}
+.primary{width:100%;padding:14px}button.complete{background:#175cd3}button.secondary{background:#e4e7ec;color:#344054}button:disabled{opacity:.55}
+.booking{border:1px solid #d0d5dd;border-radius:12px;padding:14px;margin:12px 0}
+.booking h3{margin:0 0 10px;color:#087d55}.booking p{margin:6px 0;overflow-wrap:anywhere}
+.small{font-size:12px;color:#667085}.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="container">
+<header><h1>🏍️ SAFAR GO DRIVER</h1><p class="sub">सफर आपका, साथ हमारा।</p></header>
+<h2>ड्राइवर पैनल</h2>
+<div id="message">ऐप शुरू हो रहा है...</div>
+<section id="driverLogin">
+<label for="driverEmail">ड्राइवर ईमेल</label>
+<input id="driverEmail" type="email" autocomplete="username" placeholder="अपना Driver email डालें">
+<label for="driverPassword">पासवर्ड</label>
+<div class="password-wrap">
+<input id="driverPassword" type="password" autocomplete="current-password" placeholder="अपना पासवर्ड डालें">
+<button class="eye-btn" id="togglePassword" type="button" aria-label="पासवर्ड दिखाएँ" title="पासवर्ड दिखाएँ">👁️</button>
+</div>
+<button class="primary" id="loginButton" type="button">Driver Login</button>
+<p class="small">Driver ID: SAFARGO_DRIVER_01</p>
+</section>
+<section id="driverPanel" class="hidden">
+<p id="driverInfo" class="small"></p>
+<button class="secondary" id="logoutButton" type="button">Logout</button>
+<h2>बुकिंग</h2><div id="bookings">बुकिंग देखने के लिए Login करें।</div>
+</section>
+</div>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import {getDatabase,ref,onValue,update} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+
+const firebaseConfig={
+ apiKey:"AIzaSyAMtMgeCPiJ05mWx5M5oYLUugqu9rBNQWw",
+ authDomain:"safar-go-e8cb1.firebaseapp.com",
+ databaseURL:"https://safar-go-e8cb1-default-rtdb.asia-southeast1.firebasedatabase.app",
+ projectId:"safar-go-e8cb1",
+ storageBucket:"safar-go-e8cb1.firebasestorage.app",
+ messagingSenderId:"880863266689",
+ appId:"1:880863266689:web:7d8bd0e5fc23df92478a80",
+ measurementId:"G-D0GETB88M6"
+};
+const AUTHORIZED_UID="Nqe99ECobBb5KMS04bNlUGm6IAL2";
+const app=initializeApp(firebaseConfig),db=getDatabase(app),auth=getAuth(app);
+const message=document.getElementById("message");
+const loginBox=document.getElementById("driverLogin");
+const panel=document.getElementById("driverPanel");
+const emailInput=document.getElementById("driverEmail");
+const passwordInput=document.getElementById("driverPassword");
+const loginButton=document.getElementById("loginButton");
+const bookingsBox=document.getElementById("bookings");
+const togglePassword=document.getElementById("togglePassword");
+
+let bookingsUnsubscribe=null;
+const locationWatches=new Map();
+
+togglePassword.addEventListener("click",()=>{
+ const showing=passwordInput.type==="text";
+ passwordInput.type=showing?"password":"text";
+ togglePassword.textContent=showing?"👁️":"🙈";
+ togglePassword.title=showing?"पासवर्ड दिखाएँ":"पासवर्ड छिपाएँ";
+ togglePassword.setAttribute("aria-label",togglePassword.title);
+});
+
+function showError(error){
+ console.error(error);
+ message.textContent="त्रुटि: "+(error?.message||error);
+}
+function showLogin(){
+ loginBox.classList.remove("hidden");
+ panel.classList.add("hidden");
+}
+function stopTracking(bookingId){
+ const watchId=locationWatches.get(bookingId);
+ if(watchId!==undefined){
+  navigator.geolocation.clearWatch(watchId);
+  locationWatches.delete(bookingId);
+ }
+}
+function stopAllTracking(){
+ for(const id of locationWatches.keys()) stopTracking(id);
+}
+function startTracking(bookingId){
+ if(locationWatches.has(bookingId)) return;
+ if(!navigator.geolocation){
+  message.textContent="इस मोबाइल/ब्राउज़र में GPS उपलब्ध नहीं है।";
+  return;
+ }
+ if(!window.isSecureContext){
+  message.textContent="GPS के लिए ऐप HTTPS वेबसाइट पर खोलें। फोन की फाइल से GPS नहीं चलेगा।";
+  return;
+ }
+ message.textContent="बुकिंग स्वीकार हुई। GPS अनुमति माँगी जा रही है...";
+ const watchId=navigator.geolocation.watchPosition(async position=>{
+  const coords={
+   lat:position.coords.latitude,
+   lng:position.coords.longitude,
+   updatedAt:Date.now()
+  };
+  try{
+   await update(ref(db,"bookings/"+bookingId+"/driverLocation"),coords);
+   message.textContent="📍 आपकी Live Location ग्राहक को भेजी जा रही है।";
+  }catch(error){
+   showError(error);
+  }
+ },error=>{
+  const reasons={
+   1:"GPS अनुमति नहीं मिली। मोबाइल Settings में Location और Browser permission चालू करें।",
+   2:"अभी GPS Location नहीं मिल रही। खुले स्थान पर फिर कोशिश करें।",
+   3:"GPS का समय समाप्त हुआ।"
+  };
+  message.textContent=reasons[error.code]||("GPS त्रुटि: "+error.message);
+ },{enableHighAccuracy:true,maximumAge:5000,timeout:20000});
+ locationWatches.set(bookingId,watchId);
+}
+async function acceptBooking(id,button){
+ button.disabled=true;
+ try{
+  await update(ref(db,"bookings/"+id),{
+   status:"accepted",
+   driverUid:AUTHORIZED_UID
+  });
+  startTracking(id);
+ }catch(error){
+  showError(error);
+  button.disabled=false;
+ }
+}
+async function completeBooking(id,button){
+ button.disabled=true;
+ try{
+  await update(ref(db,"bookings/"+id),{status:"completed"});
+  stopTracking(id);
+  message.textContent="यात्रा पूरी हुई। Live Location बंद कर दी गई है।";
+ }catch(error){
+  showError(error);
+  button.disabled=false;
+ }
+}
+loginButton.addEventListener("click",async()=>{
+ const email=emailInput.value.trim(),password=passwordInput.value;
+ if(!email||!password){
+  message.textContent="कृपया ईमेल और पासवर्ड दोनों भरें।";
+  return;
+ }
+ loginButton.disabled=true;
+ message.textContent="Driver Login किया जा रहा है...";
+ try{
+  const result=await signInWithEmailAndPassword(auth,email,password);
+  if(result.user.uid!==AUTHORIZED_UID){
+   await signOut(auth);
+   message.textContent="यह अकाउंट SAFAR GO Driver के लिए अधिकृत नहीं है।";
+   showLogin();
+  }
+ }catch(error){showError(error);}
+ finally{loginButton.disabled=false;}
+});
+document.getElementById("logoutButton").addEventListener("click",async()=>{
+ stopAllTracking();
+ try{
+  await signOut(auth);
+  message.textContent="आप Logout हो गए हैं।";
+  showLogin();
+ }catch(error){showError(error);}
+});
+onAuthStateChanged(auth,user=>{
+ if(!user){
+  if(bookingsUnsubscribe){bookingsUnsubscribe();bookingsUnsubscribe=null;}
+  stopAllTracking();
+  showLogin();
+  bookingsBox.textContent="बुकिंग देखने के लिए Driver Login करें।";
+  return;
+ }
+ if(user.uid!==AUTHORIZED_UID){
+  message.textContent="यह अकाउंट SAFAR GO Driver के लिए अधिकृत नहीं है।";
+  signOut(auth).catch(showError);
+  return;
+ }
+ loginBox.classList.add("hidden");
+ panel.classList.remove("hidden");
+ message.textContent="✅ Driver Login सफल!";
+ document.getElementById("driverInfo").textContent="Driver ID: SAFARGO_DRIVER_01";
+ if(bookingsUnsubscribe) return;
+ bookingsUnsubscribe=onValue(ref(db,"bookings"),snapshot=>{
+  bookingsBox.innerHTML="";
+  if(!snapshot.exists()){
+   bookingsBox.textContent="अभी कोई बुकिंग नहीं आई है।";
+   return;
+  }
+  let count=0;
+  const entries=Object.entries(snapshot.val()).reverse();
+  for(const [id,b] of entries){
+   if(!b||!["pending","accepted","completed"].includes(b.status)) continue;
+   count++;
+   if(b.status==="accepted"&&b.driverUid===AUTHORIZED_UID) startTracking(id);
+   else stopTracking(id);
+   const card=document.createElement("div");
+   card.className="booking";
+   const h=document.createElement("h3");
+   h.textContent=b.status==="pending"?"नई बुकिंग":b.status==="accepted"?"बुकिंग स्वीकार की गई":"यात्रा पूरी";
+   card.appendChild(h);
+   for(const [label,value] of [
+    ["ग्राहक",b.customerName||"-"],["कहाँ से",b.pickup||"-"],
+    ["कहाँ तक",b.drop||"-"],["दूरी",b.distance==null?"-":b.distance+" km"],
+    ["किराया",b.fare==null?"-":"₹"+b.fare],["स्थिति",b.status]
+   ]){
+    const p=document.createElement("p"),strong=document.createElement("strong");
+    strong.textContent=label+": ";
+    p.appendChild(strong);
+    p.appendChild(document.createTextNode(String(value)));
+    card.appendChild(p);
+   }
+   if(b.status==="pending"){
+    const btn=document.createElement("button");
+    btn.textContent="बुकिंग स्वीकार करें";
+    btn.addEventListener("click",()=>acceptBooking(id,btn));
+    card.appendChild(btn);
+   }else if(b.status==="accepted"&&b.driverUid===AUTHORIZED_UID){
+    const btn=document.createElement("button");
+    btn.className="complete";
+    btn.textContent="यात्रा पूरी करें";
+    btn.addEventListener("click",()=>completeBooking(id,btn));
+    card.appendChild(btn);
+   }
+   bookingsBox.appendChild(card);
+  }
+  if(!count) bookingsBox.textContent="अभी कोई बुकिंग नहीं आई है।";
+ },showError);
+});
+</script>
+</body>
+</html>
